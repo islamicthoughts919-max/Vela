@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="vela_background">#FF090D15</color>
+    <color name="vela_surface_secondary">#FF101725</color>
+    <color name="vela_accent_teal">#FF75DED2</color>
+    <color name="vela_accent_blue">#FF8CA8FF</color>
+    <color name="vela_text_primary">#FFF5F7FB</color>
+    <color name="vela_text_secondary">#FF9AA7B8</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>
