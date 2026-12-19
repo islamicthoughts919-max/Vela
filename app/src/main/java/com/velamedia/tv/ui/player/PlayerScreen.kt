@@ -10,8 +10,11 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,12 +63,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -114,8 +120,15 @@ fun PlayerScreen(
     val context = LocalContext.current
     val tokens = VelaTheme.tokens
     val rootFocusRequester = remember { FocusRequester() }
+    val playPauseFocusRequester = remember { FocusRequester() }
+    val seekBarFocusRequester = remember { FocusRequester() }
+    val exitButtonFocusRequester = remember { FocusRequester() }
+    val sheetFirstFocusRequester = remember { FocusRequester() }
+    val errorRetryFocusRequester = remember { FocusRequester() }
 
     var controlsVisible by remember { mutableStateOf(true) }
+    var controlsHaveFocus by remember { mutableStateOf(false) }
+    var seekBarFocused by remember { mutableStateOf(false) }
     var activeSheet by remember { mutableStateOf(PlayerSheet.NONE) }
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
@@ -221,8 +234,38 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        runCatching { rootFocusRequester.requestFocus() }
+    // Reliably move TV D-pad focus between overlay controls, modal sheets, error actions, and root box
+    LaunchedEffect(controlsVisible, activeSheet, playerError) {
+        if (activeSheet == PlayerSheet.NONE) {
+            lastInteractionMs = System.currentTimeMillis()
+        }
+        when {
+            activeSheet != PlayerSheet.NONE -> {
+                repeat(8) {
+                    delay(35)
+                    if (runCatching { sheetFirstFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+                }
+            }
+            playerError != null -> {
+                repeat(8) {
+                    delay(35)
+                    if (runCatching { errorRetryFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+                }
+            }
+            controlsVisible -> {
+                repeat(8) {
+                    delay(35)
+                    if (runCatching { playPauseFocusRequester.requestFocus() }.isSuccess && controlsHaveFocus) {
+                        return@LaunchedEffect
+                    }
+                }
+            }
+            else -> {
+                controlsHaveFocus = false
+                seekBarFocused = false
+                runCatching { rootFocusRequester.requestFocus() }
+            }
+        }
     }
 
     // Back closes sheets -> hides controls -> exits player (never traps user!)
@@ -242,6 +285,15 @@ fun PlayerScreen(
         if (!controlsVisible) controlsVisible = true
     }
 
+    val seekBy: (Long) -> Unit = { deltaMs ->
+        val maxPos = durationMs.coerceAtLeast(0L)
+        val target = (exoPlayer.currentPosition + deltaMs).let {
+            if (maxPos > 0L) it.coerceIn(0L, maxPos) else it.coerceAtLeast(0L)
+        }
+        positionMs = target
+        exoPlayer.seekTo(target)
+    }
+
     val hasPrevEp = request.currentEpisodeIndex > 0 && request.episodes.isNotEmpty()
     val hasNextEp = request.currentEpisodeIndex >= 0 && request.currentEpisodeIndex < request.episodes.lastIndex
 
@@ -253,47 +305,84 @@ fun PlayerScreen(
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                pokeControls()
-                when (keyEvent.nativeKeyEvent.keyCode) {
+                val keyCode = keyEvent.nativeKeyEvent.keyCode
+
+                // Let modal sheets handle D-pad navigation directly
+                if (activeSheet != PlayerSheet.NONE) return@onPreviewKeyEvent false
+
+                when (keyCode) {
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                        pokeControls()
                         if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                        true
+                        return@onPreviewKeyEvent true
                     }
                     KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                        pokeControls()
                         exoPlayer.play()
-                        true
+                        return@onPreviewKeyEvent true
                     }
                     KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                        pokeControls()
                         exoPlayer.pause()
-                        true
+                        return@onPreviewKeyEvent true
                     }
                     KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                        exoPlayer.seekTo((exoPlayer.currentPosition + 30_000L).coerceAtMost(durationMs.coerceAtLeast(0L)))
-                        true
+                        pokeControls()
+                        seekBy(30_000L)
+                        return@onPreviewKeyEvent true
                     }
                     KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                        exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                        true
+                        pokeControls()
+                        seekBy(-10_000L)
+                        return@onPreviewKeyEvent true
                     }
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        if (!controlsVisible) {
-                            exoPlayer.seekTo((exoPlayer.currentPosition + 15_000L).coerceAtMost(durationMs.coerceAtLeast(0L)))
+                }
+
+                if (playerError != null) return@onPreviewKeyEvent false
+
+                if (!controlsVisible) {
+                    when (keyCode) {
+                        KeyEvent.KEYCODE_DPAD_UP,
+                        KeyEvent.KEYCODE_DPAD_DOWN,
+                        KeyEvent.KEYCODE_DPAD_CENTER,
+                        KeyEvent.KEYCODE_ENTER,
+                        KeyEvent.KEYCODE_NUMPAD_ENTER,
+                        KeyEvent.KEYCODE_MENU -> {
+                            pokeControls()
                             true
-                        } else false
-                    }
-                    KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        if (!controlsVisible) {
-                            exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            pokeControls()
+                            seekBy(15_000L)
                             true
-                        } else false
-                    }
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                        if (!controlsVisible) {
-                            controlsVisible = true
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            pokeControls()
+                            seekBy(-10_000L)
                             true
-                        } else false
+                        }
+                        else -> false
                     }
-                    else -> false
+                } else {
+                    pokeControls()
+                    if (!controlsHaveFocus) {
+                        when (keyCode) {
+                            KeyEvent.KEYCODE_DPAD_UP,
+                            KeyEvent.KEYCODE_DPAD_DOWN,
+                            KeyEvent.KEYCODE_DPAD_LEFT,
+                            KeyEvent.KEYCODE_DPAD_RIGHT,
+                            KeyEvent.KEYCODE_DPAD_CENTER,
+                            KeyEvent.KEYCODE_ENTER,
+                            KeyEvent.KEYCODE_NUMPAD_ENTER,
+                            KeyEvent.KEYCODE_MENU -> {
+                                runCatching { playPauseFocusRequester.requestFocus() }
+                                true
+                            }
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
                 }
             }
     ) {
@@ -302,6 +391,10 @@ fun PlayerScreen(
                 PlayerView(ctx).apply {
                     player = exoPlayer
                     useController = false
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    keepScreenOn = true
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
@@ -324,6 +417,9 @@ fun PlayerScreen(
             },
             update = { view ->
                 view.player = exoPlayer
+                view.isFocusable = false
+                view.isFocusableInTouchMode = false
+                view.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                 view.resizeMode = when (aspectMode) {
                     AspectRatioMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                     AspectRatioMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
@@ -332,6 +428,20 @@ fun PlayerScreen(
                 }
             },
             modifier = Modifier.fillMaxSize()
+        )
+
+        // Tap surface (non-focusable for TV D-pad) so touch / air mouse can toggle controls
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(activeSheet, playerError) {
+                    detectTapGestures {
+                        if (activeSheet == PlayerSheet.NONE && playerError == null) {
+                            controlsVisible = !controlsVisible
+                            if (controlsVisible) lastInteractionMs = System.currentTimeMillis()
+                        }
+                    }
+                }
         )
 
         if (isBuffering && playerError == null) {
@@ -353,15 +463,21 @@ fun PlayerScreen(
                     GlassErrorState(
                         icon = Icons.Rounded.Refresh,
                         title = "Playback error",
-                        message = playerError.orEmpty(),
-                        onRetry = {
-                            playerError = null
-                            exoPlayer.prepare()
-                            exoPlayer.play()
-                        }
+                        message = playerError.orEmpty()
                     )
                     Spacer(Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        GlassButton(
+                            text = "Retry",
+                            icon = Icons.Rounded.Refresh,
+                            primary = true,
+                            onClick = {
+                                playerError = null
+                                exoPlayer.prepare()
+                                exoPlayer.play()
+                            },
+                            modifier = Modifier.focusRequester(errorRetryFocusRequester)
+                        )
                         if (request.allStreams.size > 1) {
                             GlassButton(
                                 text = "Switch Source",
@@ -385,6 +501,10 @@ fun PlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .onFocusChanged { state ->
+                        controlsHaveFocus = state.hasFocus
+                        if (state.hasFocus) lastInteractionMs = System.currentTimeMillis()
+                    }
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
@@ -414,7 +534,10 @@ fun PlayerScreen(
                             onClick = {
                                 onSaveProgress(request, exoPlayer.currentPosition, durationMs)
                                 onBack()
-                            }
+                            },
+                            modifier = Modifier
+                                .focusRequester(exitButtonFocusRequester)
+                                .focusProperties { down = seekBarFocusRequester }
                         )
                         Column {
                             Text(
@@ -443,9 +566,20 @@ fun PlayerScreen(
                         .background(tokens.glassSurface.copy(alpha = 0.82f))
                         .padding(horizontal = 24.dp, vertical = 18.dp)
                 ) {
-                    // Timeline
+                    // Timeline with crisp TV focus border and D-pad Left/Right seeking
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(
+                                BorderStroke(
+                                    width = if (seekBarFocused) 1.75.dp else 0.dp,
+                                    color = if (seekBarFocused) tokens.accentPrimary else Color.Transparent
+                                ),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .background(if (seekBarFocused) tokens.accentPrimary.copy(alpha = 0.10f) else Color.Transparent)
+                            .padding(horizontal = 10.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -459,11 +593,34 @@ fun PlayerScreen(
                                 exoPlayer.seekTo(target)
                             },
                             colors = SliderDefaults.colors(
-                                thumbColor = tokens.accentPrimary,
+                                thumbColor = if (seekBarFocused) Color.White else tokens.accentPrimary,
                                 activeTrackColor = tokens.accentPrimary,
                                 inactiveTrackColor = Color.White.copy(alpha = 0.22f)
                             ),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(seekBarFocusRequester)
+                                .onFocusChanged { seekBarFocused = it.isFocused }
+                                .focusProperties {
+                                    up = exitButtonFocusRequester
+                                    down = playPauseFocusRequester
+                                }
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when (ev.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                            pokeControls()
+                                            seekBy(10_000L)
+                                            true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                            pokeControls()
+                                            seekBy(-10_000L)
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                }
                         )
                         Text(formatTime(durationMs), style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
                     }
@@ -484,7 +641,8 @@ fun PlayerScreen(
                                 GlassIconButton(
                                     icon = Icons.Rounded.SkipPrevious,
                                     contentDescription = "Previous episode",
-                                    onClick = { onPlayEpisode(request.episodes[request.currentEpisodeIndex - 1]) }
+                                    onClick = { onPlayEpisode(request.episodes[request.currentEpisodeIndex - 1]) },
+                                    modifier = Modifier.focusProperties { up = seekBarFocusRequester }
                                 )
                             }
                             GlassIconButton(
@@ -492,8 +650,9 @@ fun PlayerScreen(
                                 contentDescription = "Rewind 10 seconds",
                                 onClick = {
                                     pokeControls()
-                                    exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                                }
+                                    seekBy(-10_000L)
+                                },
+                                modifier = Modifier.focusProperties { up = seekBarFocusRequester }
                             )
                             GlassButton(
                                 text = if (isPlaying) "Pause" else "Play",
@@ -502,21 +661,26 @@ fun PlayerScreen(
                                 onClick = {
                                     pokeControls()
                                     if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                                }
+                                },
+                                modifier = Modifier
+                                    .focusRequester(playPauseFocusRequester)
+                                    .focusProperties { up = seekBarFocusRequester }
                             )
                             GlassIconButton(
                                 icon = Icons.Rounded.Forward30,
                                 contentDescription = "Forward 30 seconds",
                                 onClick = {
                                     pokeControls()
-                                    exoPlayer.seekTo((exoPlayer.currentPosition + 30_000L).coerceAtMost(durationMs.coerceAtLeast(0L)))
-                                }
+                                    seekBy(30_000L)
+                                },
+                                modifier = Modifier.focusProperties { up = seekBarFocusRequester }
                             )
                             if (hasNextEp) {
                                 GlassIconButton(
                                     icon = Icons.Rounded.SkipNext,
                                     contentDescription = "Next episode",
-                                    onClick = { onPlayEpisode(request.episodes[request.currentEpisodeIndex + 1]) }
+                                    onClick = { onPlayEpisode(request.episodes[request.currentEpisodeIndex + 1]) },
+                                    modifier = Modifier.focusProperties { up = seekBarFocusRequester }
                                 )
                             }
                         }
@@ -526,37 +690,44 @@ fun PlayerScreen(
                                 icon = Icons.Rounded.Subtitles,
                                 contentDescription = "Subtitles",
                                 active = subtitlesEnabled,
-                                onClick = { activeSheet = PlayerSheet.SUBTITLES }
+                                onClick = { activeSheet = PlayerSheet.SUBTITLES },
+                                modifier = Modifier.focusProperties { up = seekBarFocusRequester }
                             )
                             GlassIconButton(
                                 icon = Icons.Rounded.Audiotrack,
                                 contentDescription = "Audio tracks",
-                                onClick = { activeSheet = PlayerSheet.AUDIO }
+                                onClick = { activeSheet = PlayerSheet.AUDIO },
+                                modifier = Modifier.focusProperties { up = seekBarFocusRequester }
                             )
                             GlassIconButton(
                                 icon = Icons.Rounded.Speed,
                                 contentDescription = "Playback speed",
-                                onClick = { activeSheet = PlayerSheet.SPEED }
+                                onClick = { activeSheet = PlayerSheet.SPEED },
+                                modifier = Modifier.focusProperties { up = seekBarFocusRequester }
                             )
                             GlassIconButton(
                                 icon = Icons.Rounded.AspectRatio,
                                 contentDescription = "Aspect ratio",
                                 onClick = {
+                                    pokeControls()
                                     val modes = AspectRatioMode.entries
                                     aspectMode = modes[(modes.indexOf(aspectMode) + 1) % modes.size]
-                                }
+                                },
+                                modifier = Modifier.focusProperties { up = seekBarFocusRequester }
                             )
                             if (request.allStreams.size > 1) {
                                 GlassIconButton(
                                     icon = Icons.Rounded.SwapHoriz,
                                     contentDescription = "Switch stream",
-                                    onClick = { activeSheet = PlayerSheet.STREAMS }
+                                    onClick = { activeSheet = PlayerSheet.STREAMS },
+                                    modifier = Modifier.focusProperties { up = seekBarFocusRequester }
                                 )
                             }
                             GlassIconButton(
                                 icon = Icons.Rounded.Info,
                                 contentDescription = "Stream info",
-                                onClick = { activeSheet = PlayerSheet.INFO }
+                                onClick = { activeSheet = PlayerSheet.INFO },
+                                modifier = Modifier.focusProperties { up = seekBarFocusRequester }
                             )
                         }
                     }
@@ -568,7 +739,10 @@ fun PlayerScreen(
         when (activeSheet) {
             PlayerSheet.SUBTITLES -> {
                 GlassModalSheet(onDismiss = { activeSheet = PlayerSheet.NONE }, title = "Subtitles") {
-                    Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         GlassCard(
                             onClick = {
                                 subtitlesEnabled = false
@@ -578,7 +752,9 @@ fun PlayerScreen(
                                 activeSheet = PlayerSheet.NONE
                             },
                             selected = !subtitlesEnabled,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(sheetFirstFocusRequester),
                             contentPadding = PaddingValues(14.dp)
                         ) {
                             Text("Off", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
@@ -619,13 +795,23 @@ fun PlayerScreen(
             }
             PlayerSheet.AUDIO -> {
                 GlassModalSheet(onDismiss = { activeSheet = PlayerSheet.NONE }, title = "Audio Tracks") {
-                    Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         val audioGroups = tracksState.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                        var assignedFirstFocus = false
                         audioGroups.forEachIndexed { gIdx, group ->
                             for (tIdx in 0 until group.length) {
                                 val fmt = group.getTrackFormat(tIdx)
                                 val label = listOfNotNull(fmt.label, fmt.language?.uppercase(), fmt.channelCount.takeIf { it > 0 }?.let { "${it}ch" })
                                     .joinToString(" · ").ifBlank { "Audio Track ${gIdx + 1}" }
+                                val mod = if (!assignedFirstFocus) {
+                                    assignedFirstFocus = true
+                                    Modifier.fillMaxWidth().focusRequester(sheetFirstFocusRequester)
+                                } else {
+                                    Modifier.fillMaxWidth()
+                                }
                                 GlassCard(
                                     onClick = {
                                         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
@@ -634,7 +820,7 @@ fun PlayerScreen(
                                         activeSheet = PlayerSheet.NONE
                                     },
                                     selected = group.isTrackSelected(tIdx),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = mod,
                                     contentPadding = PaddingValues(14.dp)
                                 ) {
                                     Text(label, style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
@@ -643,32 +829,59 @@ fun PlayerScreen(
                         }
                         if (audioGroups.isEmpty()) {
                             Text("Using default audio stream.", style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
+                            Spacer(Modifier.height(6.dp))
+                            GlassButton(
+                                text = "Close",
+                                onClick = { activeSheet = PlayerSheet.NONE },
+                                modifier = Modifier.focusRequester(sheetFirstFocusRequester)
+                            )
                         }
                     }
                 }
             }
             PlayerSheet.SPEED -> {
+                val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                val focusSpeed = if (speeds.contains(playbackSpeed)) playbackSpeed else speeds.first()
                 GlassModalSheet(onDismiss = { activeSheet = PlayerSheet.NONE }, title = "Playback Speed") {
-                    listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
-                        GlassCard(
-                            onClick = {
-                                playbackSpeed = spd
-                                exoPlayer.playbackParameters = PlaybackParameters(spd)
-                                activeSheet = PlayerSheet.NONE
-                            },
-                            selected = playbackSpeed == spd,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                            contentPadding = PaddingValues(14.dp)
-                        ) {
-                            Text("${spd}x", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        speeds.forEach { spd ->
+                            val mod = if (spd == focusSpeed) {
+                                Modifier.fillMaxWidth().focusRequester(sheetFirstFocusRequester)
+                            } else {
+                                Modifier.fillMaxWidth()
+                            }
+                            GlassCard(
+                                onClick = {
+                                    playbackSpeed = spd
+                                    exoPlayer.playbackParameters = PlaybackParameters(spd)
+                                    activeSheet = PlayerSheet.NONE
+                                },
+                                selected = playbackSpeed == spd,
+                                modifier = mod,
+                                contentPadding = PaddingValues(14.dp)
+                            ) {
+                                Text("${spd}x", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
+                            }
                         }
                     }
                 }
             }
             PlayerSheet.STREAMS -> {
+                val focusIndex = request.allStreams.indexOfFirst { it.url == request.stream.url }.coerceAtLeast(0)
                 GlassModalSheet(onDismiss = { activeSheet = PlayerSheet.NONE }, title = "Switch Source") {
-                    Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        request.allStreams.forEach { st ->
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        request.allStreams.forEachIndexed { idx, st ->
+                            val mod = if (idx == focusIndex) {
+                                Modifier.fillMaxWidth().focusRequester(sheetFirstFocusRequester)
+                            } else {
+                                Modifier.fillMaxWidth()
+                            }
                             GlassCard(
                                 onClick = {
                                     onSaveProgress(request, exoPlayer.currentPosition, durationMs)
@@ -676,7 +889,7 @@ fun PlayerScreen(
                                     activeSheet = PlayerSheet.NONE
                                 },
                                 selected = st.url == request.stream.url,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = mod,
                                 contentPadding = PaddingValues(14.dp)
                             ) {
                                 Text(st.providerName, style = MaterialTheme.typography.labelMedium, color = tokens.accentPrimary)
@@ -698,7 +911,11 @@ fun PlayerScreen(
                     Spacer(Modifier.height(6.dp))
                     Text("Aspect Ratio: ${aspectMode.label}", style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
                     Spacer(Modifier.height(14.dp))
-                    GlassButton(text = "Close", onClick = { activeSheet = PlayerSheet.NONE })
+                    GlassButton(
+                        text = "Close",
+                        onClick = { activeSheet = PlayerSheet.NONE },
+                        modifier = Modifier.focusRequester(sheetFirstFocusRequester)
+                    )
                 }
             }
             PlayerSheet.NONE -> {}
