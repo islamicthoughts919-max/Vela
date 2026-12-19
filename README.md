@@ -80,7 +80,7 @@ Debug APK builds always succeed even when release secrets are not configured.
 
 ## Building Locally
 
-Requirements: **JDK 17+**, **Android Studio**, and Android SDK matching `compileSdk = 37` (`minSdk = 24`).
+Requirements: **JDK 21+**, **Android Studio**, and Android SDK matching `compileSdk = 37` (`minSdk = 24`).
 
 ```bash
 ./gradlew --no-daemon clean :app:assembleDebug
