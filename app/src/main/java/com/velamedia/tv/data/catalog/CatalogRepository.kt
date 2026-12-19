@@ -17,7 +17,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -219,6 +221,41 @@ class CatalogRepository(
         // Deduplicate exact matching URLs while preserving provider order
         val deduped = streams.distinctBy { it.url ?: it.infoHash ?: it.externalUrl ?: it.id }
         deduped to errors
+    }
+
+    /**
+     * Emits cumulative (streams, errors) progressively as each matching add-on completes,
+     * so fast providers appear immediately without waiting for slow or timed-out add-ons.
+     */
+    fun fetchStreamsProgressive(
+        type: String,
+        videoId: String,
+        timeoutSeconds: Int
+    ): Flow<Pair<List<StreamItem>, List<String>>> = channelFlow {
+        val matchingAddons = addonRepository.getEnabledAddons()
+            .filter { it.manifest.supportsResource("stream", type, videoId) }
+
+        if (matchingAddons.isEmpty()) {
+            send(emptyList<StreamItem>() to listOf("No installed add-on supports streams for this item."))
+            return@channelFlow
+        }
+
+        val lock = Any()
+        val streams = mutableListOf<StreamItem>()
+        val errors = mutableListOf<String>()
+        matchingAddons.forEach { addon ->
+            launch {
+                val res = httpClient.fetchStreams(addon, type, videoId, timeoutSeconds)
+                val snapshot = synchronized(lock) {
+                    when (res) {
+                        is ResourceResult.Success -> streams.addAll(res.data)
+                        is ResourceResult.Error -> errors.add("${addon.manifest.name}: ${res.message}")
+                    }
+                    streams.distinctBy { it.url ?: it.infoHash ?: it.externalUrl ?: it.id } to errors.toList()
+                }
+                send(snapshot)
+            }
+        }
     }
 
     suspend fun fetchSubtitles(

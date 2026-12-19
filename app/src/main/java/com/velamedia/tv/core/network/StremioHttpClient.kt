@@ -141,43 +141,63 @@ class StremioHttpClient(
         timeoutSeconds: Int,
         parser: (String) -> Result<T>
     ): ResourceResult<T> = withContext(Dispatchers.IO) {
+        val safeTimeout = timeoutSeconds.coerceIn(5, 120).toLong()
         val client = baseClient.newBuilder()
-            .connectTimeout(timeoutSeconds.toLong(), TimeUnit.SECONDS)
-            .readTimeout(timeoutSeconds.toLong(), TimeUnit.SECONDS)
-            .callTimeout((timeoutSeconds + 5).toLong(), TimeUnit.SECONDS)
+            .connectTimeout(safeTimeout.coerceAtMost(30L), TimeUnit.SECONDS)
+            .readTimeout(safeTimeout, TimeUnit.SECONDS)
+            .writeTimeout(safeTimeout.coerceAtMost(30L), TimeUnit.SECONDS)
+            .callTimeout(safeTimeout + 15L, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
             .build()
 
         val request = Request.Builder()
             .url(url)
-            .header("Accept", "application/json")
-            .header("User-Agent", "VELA-TV/1.0 (AndroidTV; StremioProtocol)")
+            .header("Accept", "application/json, text/plain;q=0.9, */*;q=0.8")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 13; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
             .build()
 
-        try {
-            client.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return@withContext ResourceResult.Error(
-                        "HTTP ${response.code}: ${response.message.ifBlank { "Request failed" }}"
-                    )
+        var lastError: ResourceResult.Error? = null
+        for (attempt in 0..1) {
+            try {
+                client.newCall(request).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        val transient = response.code in listOf(502, 503, 504)
+                        val err = ResourceResult.Error(
+                            "HTTP ${response.code}: ${response.message.ifBlank { "Request failed" }}"
+                        )
+                        if (transient && attempt == 0) {
+                            lastError = err
+                        } else {
+                            return@withContext err
+                        }
+                    } else if (body.isBlank()) {
+                        return@withContext ResourceResult.Error("Server returned an empty response.")
+                    } else {
+                        return@withContext parser(body).fold(
+                            onSuccess = { ResourceResult.Success(it) },
+                            onFailure = { ResourceResult.Error(it.message ?: "Invalid JSON response.", it) }
+                        )
+                    }
                 }
-                if (body.isBlank()) {
-                    return@withContext ResourceResult.Error("Server returned an empty response.")
+            } catch (e: UnknownHostException) {
+                return@withContext ResourceResult.Error("Cannot reach server. Check your network connection or host name.", e)
+            } catch (e: SocketTimeoutException) {
+                return@withContext ResourceResult.Error("Request timed out after ${safeTimeout}s.", e)
+            } catch (e: IOException) {
+                if (attempt == 0) {
+                    lastError = ResourceResult.Error("Network error: ${e.message ?: "connection failed"}", e)
+                } else {
+                    return@withContext ResourceResult.Error("Network error: ${e.message ?: "connection failed"}", e)
                 }
-                parser(body).fold(
-                    onSuccess = { ResourceResult.Success(it) },
-                    onFailure = { ResourceResult.Error(it.message ?: "Invalid JSON response.", it) }
-                )
+            } catch (e: IllegalArgumentException) {
+                return@withContext ResourceResult.Error("Invalid URL or response: ${e.message}", e)
             }
-        } catch (e: UnknownHostException) {
-            ResourceResult.Error("Cannot reach server. Check your network connection or host name.", e)
-        } catch (e: SocketTimeoutException) {
-            ResourceResult.Error("Request timed out after ${timeoutSeconds}s.", e)
-        } catch (e: IOException) {
-            ResourceResult.Error("Network error: ${e.message ?: "connection failed"}", e)
-        } catch (e: IllegalArgumentException) {
-            ResourceResult.Error("Invalid URL or response: ${e.message}", e)
         }
+        lastError ?: ResourceResult.Error("Request failed.")
     }
 
     private fun encodeSegment(value: String): String =

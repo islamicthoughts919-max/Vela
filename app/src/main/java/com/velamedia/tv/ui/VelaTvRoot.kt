@@ -207,6 +207,10 @@ fun VelaTvRoot(viewModel: AppViewModel) {
                                 val meta = pending?.first ?: currentMeta
                                 if (meta != null) viewModel.resolveStreams(meta, pending?.second)
                             },
+                            onRetryExtended = {
+                                val meta = pending?.first ?: currentMeta
+                                if (meta != null) viewModel.resolveStreams(meta, pending?.second, timeoutOverrideSeconds = 90)
+                            },
                             onSelectStream = { stream ->
                                 viewModel.launchPlayback(stream)
                                 scope.launch {

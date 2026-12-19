@@ -351,6 +351,21 @@ fun SettingsScreen(
                                     )
                                 }
                             }
+                            Spacer(Modifier.height(14.dp))
+                            Text(
+                                "Stream Resolution Timeout: ${settings.streamTimeoutSeconds}s",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = tokens.textPrimary
+                            )
+                            Slider(
+                                value = settings.streamTimeoutSeconds.toFloat(),
+                                onValueChange = { s -> onUpdateSettings { it.copy(streamTimeoutSeconds = s.toInt()) } },
+                                valueRange = 15f..90f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = tokens.accentPrimary,
+                                    activeTrackColor = tokens.accentPrimary
+                                )
+                            )
                         }
                     }
 
@@ -417,7 +432,7 @@ fun SettingsScreen(
                             Slider(
                                 value = settings.networkTimeoutSeconds.toFloat(),
                                 onValueChange = { s -> onUpdateSettings { it.copy(networkTimeoutSeconds = s.toInt()) } },
-                                valueRange = 5f..60f,
+                                valueRange = 5f..90f,
                                 colors = SliderDefaults.colors(
                                     thumbColor = tokens.accentPrimary,
                                     activeTrackColor = tokens.accentPrimary

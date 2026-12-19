@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -60,6 +62,7 @@ fun StreamsScreen(
     autoSelectStream: Boolean,
     onBack: () -> Unit,
     onRetry: () -> Unit,
+    onRetryExtended: () -> Unit = onRetry,
     onSelectStream: (StreamItem) -> Unit,
     onShowMessage: (String, Boolean) -> Unit
 ) {
@@ -135,20 +138,44 @@ fun StreamsScreen(
             Spacer(Modifier.height(14.dp))
         }
 
+        if (isLoading && streams.isNotEmpty()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(bottom = 10.dp)
+            ) {
+                MetadataBadge(text = "CHECKING REMAINING ADD-ONS…", accent = true)
+            }
+        }
+
         when {
-            isLoading -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            isLoading && streams.isEmpty() -> {
+                Box(
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                    contentAlignment = Alignment.Center
+                ) {
                     GlassLoadingState("Resolving streams from matching add-ons…")
                 }
             }
             streams.isEmpty() -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                val hasTimeout = errors.any { it.contains("timed out", ignoreCase = true) }
+                Box(
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                    contentAlignment = Alignment.Center
+                ) {
                     GlassEmptyState(
                         icon = Icons.Rounded.Warning,
-                        title = "No streams returned",
-                        description = "No installed stream add-on returned playable sources for this title.",
-                        actionLabel = "Retry Resolution",
-                        onAction = onRetry
+                        title = if (hasTimeout) "Source timed out" else "No streams returned",
+                        description = if (hasTimeout) {
+                            "A stream add-on took too long to respond. Retry with a 90s timeout or check your connection."
+                        } else {
+                            "No installed stream add-on returned playable sources for this title."
+                        },
+                        actionLabel = if (hasTimeout) "Retry (90s)" else "Retry Resolution",
+                        onAction = if (hasTimeout) onRetryExtended else onRetry,
+                        secondaryActionLabel = if (hasTimeout) "Retry" else null,
+                        onSecondaryAction = if (hasTimeout) onRetry else null,
+                        modifier = Modifier.padding(vertical = 8.dp)
                     )
                 }
             }

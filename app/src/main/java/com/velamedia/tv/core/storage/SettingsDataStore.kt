@@ -55,6 +55,7 @@ class SettingsDataStore(private val context: Context) {
         val SUBS_ENABLED_DEFAULT = booleanPreferencesKey("subs_enabled_default")
         val AUTO_PROGRESS = booleanPreferencesKey("auto_progress")
         val NETWORK_TIMEOUT = intPreferencesKey("network_timeout")
+        val STREAM_TIMEOUT = intPreferencesKey("stream_timeout")
         val ALLOW_LOCAL_HTTP = booleanPreferencesKey("allow_local_http")
         val IMAGE_CACHE_MB = intPreferencesKey("image_cache_mb")
     }
@@ -85,7 +86,8 @@ class SettingsDataStore(private val context: Context) {
             subtitleBackground = enumOrDefault(prefs[Keys.SUB_BG], SubtitleBackgroundPreset.SOFT),
             subtitlesEnabledByDefault = prefs[Keys.SUBS_ENABLED_DEFAULT] ?: true,
             autoProgressUpdates = prefs[Keys.AUTO_PROGRESS] ?: true,
-            networkTimeoutSeconds = (prefs[Keys.NETWORK_TIMEOUT] ?: 20).coerceIn(5, 60),
+            networkTimeoutSeconds = (prefs[Keys.NETWORK_TIMEOUT] ?: 25).coerceIn(5, 90),
+            streamTimeoutSeconds = (prefs[Keys.STREAM_TIMEOUT] ?: 45).coerceIn(15, 90),
             allowLocalHttpAddons = prefs[Keys.ALLOW_LOCAL_HTTP] ?: false,
             imageCacheMb = (prefs[Keys.IMAGE_CACHE_MB] ?: 128).coerceIn(32, 512)
         )
@@ -118,7 +120,8 @@ class SettingsDataStore(private val context: Context) {
                 subtitleBackground = enumOrDefault(prefs[Keys.SUB_BG], SubtitleBackgroundPreset.SOFT),
                 subtitlesEnabledByDefault = prefs[Keys.SUBS_ENABLED_DEFAULT] ?: true,
                 autoProgressUpdates = prefs[Keys.AUTO_PROGRESS] ?: true,
-                networkTimeoutSeconds = prefs[Keys.NETWORK_TIMEOUT] ?: 20,
+                networkTimeoutSeconds = prefs[Keys.NETWORK_TIMEOUT] ?: 25,
+                streamTimeoutSeconds = prefs[Keys.STREAM_TIMEOUT] ?: 45,
                 allowLocalHttpAddons = prefs[Keys.ALLOW_LOCAL_HTTP] ?: false,
                 imageCacheMb = prefs[Keys.IMAGE_CACHE_MB] ?: 128
             )
@@ -148,6 +151,7 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.SUBS_ENABLED_DEFAULT] = next.subtitlesEnabledByDefault
             prefs[Keys.AUTO_PROGRESS] = next.autoProgressUpdates
             prefs[Keys.NETWORK_TIMEOUT] = next.networkTimeoutSeconds
+            prefs[Keys.STREAM_TIMEOUT] = next.streamTimeoutSeconds
             prefs[Keys.ALLOW_LOCAL_HTTP] = next.allowLocalHttpAddons
             prefs[Keys.IMAGE_CACHE_MB] = next.imageCacheMb
         }

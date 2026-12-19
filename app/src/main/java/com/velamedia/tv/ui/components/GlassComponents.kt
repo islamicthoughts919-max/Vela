@@ -692,12 +692,14 @@ fun GlassEmptyState(
     description: String,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = VelaTheme.tokens
     GlassPanel(
-        modifier = modifier.widthIn(max = 560.dp),
-        contentPadding = PaddingValues(32.dp)
+        modifier = modifier.widthIn(max = 580.dp),
+        contentPadding = PaddingValues(horizontal = 28.dp, vertical = 22.dp)
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -705,7 +707,7 @@ fun GlassEmptyState(
         ) {
             Box(
                 modifier = Modifier
-                    .size(64.dp)
+                    .size(52.dp)
                     .clip(CircleShape)
                     .background(tokens.accentPrimary.copy(alpha = 0.14f))
                     .border(1.dp, tokens.accentPrimary.copy(alpha = 0.35f), CircleShape),
@@ -715,26 +717,34 @@ fun GlassEmptyState(
                     imageVector = icon,
                     contentDescription = null,
                     tint = tokens.accentPrimary,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.size(26.dp)
                 )
             }
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(12.dp))
             Text(
                 text = title,
                 style = MaterialTheme.typography.headlineMedium,
                 color = tokens.textPrimary,
                 textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             Text(
                 text = description,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyMedium,
                 color = tokens.textSecondary,
                 textAlign = TextAlign.Center
             )
             if (actionLabel != null && onAction != null) {
-                Spacer(Modifier.height(22.dp))
-                GlassButton(text = actionLabel, onClick = onAction, primary = true)
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GlassButton(text = actionLabel, onClick = onAction, primary = true)
+                    if (secondaryActionLabel != null && onSecondaryAction != null) {
+                        GlassButton(text = secondaryActionLabel, onClick = onSecondaryAction)
+                    }
+                }
             }
         }
     }

@@ -160,7 +160,8 @@ data class UserSettings(
     val subtitleBackground: SubtitleBackgroundPreset = SubtitleBackgroundPreset.SOFT,
     val subtitlesEnabledByDefault: Boolean = true,
     val autoProgressUpdates: Boolean = true,
-    val networkTimeoutSeconds: Int = 20,
+    val networkTimeoutSeconds: Int = 25,
+    val streamTimeoutSeconds: Int = 45,
     val allowLocalHttpAddons: Boolean = false,
     val imageCacheMb: Int = 128
 )

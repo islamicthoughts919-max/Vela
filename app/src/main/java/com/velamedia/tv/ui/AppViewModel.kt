@@ -188,6 +188,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     private var toastJob: Job? = null
     private var searchJob: Job? = null
+    private var streamsJob: Job? = null
     private var discoverSkip: Int = 0
 
     init {
@@ -584,20 +585,34 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     // Streams & playback
-    fun resolveStreams(meta: MetaDetail, episode: VideoEpisode? = null) {
+    fun resolveStreams(
+        meta: MetaDetail,
+        episode: VideoEpisode? = null,
+        timeoutOverrideSeconds: Int? = null
+    ) {
         val videoId = episode?.id ?: meta.id
         _pendingStreamMeta.value = Triple(meta, episode, videoId)
-        viewModelScope.launch {
+        streamsJob?.cancel()
+        streamsJob = viewModelScope.launch {
             _streamsLoading.value = true
             _streams.value = emptyList()
             _streamErrors.value = emptyList()
             _subtitles.value = emptyList()
-            val timeout = settings.value.networkTimeoutSeconds
-            val (foundStreams, errors) = container.catalogRepository.fetchStreams(meta.type, videoId, timeout)
-            val foundSubs = container.catalogRepository.fetchSubtitles(meta.type, videoId, timeout)
-            _streams.value = foundStreams
-            _streamErrors.value = errors
-            _subtitles.value = foundSubs
+            val streamTimeout = timeoutOverrideSeconds ?: settings.value.streamTimeoutSeconds
+            val subTimeout = settings.value.networkTimeoutSeconds
+
+            // Resolve subtitles concurrently so they never delay playable streams
+            launch {
+                val foundSubs = container.catalogRepository.fetchSubtitles(meta.type, videoId, subTimeout)
+                _subtitles.value = foundSubs
+            }
+
+            // Stream results progressively as each add-on finishes
+            container.catalogRepository.fetchStreamsProgressive(meta.type, videoId, streamTimeout)
+                .collect { (foundStreams, errors) ->
+                    _streams.value = foundStreams
+                    _streamErrors.value = errors
+                }
             _streamsLoading.value = false
         }
     }
